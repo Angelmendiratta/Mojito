@@ -135,6 +135,7 @@ struct RoundMetrics(Copyable, Movable):
     var accepted_client_ids: List[String]
     var skipped_client_ids: List[String]
     var capped_client_ids: List[String]
+    var quorum_met: Bool
 
     fn __init__(
         out self,
@@ -146,6 +147,7 @@ struct RoundMetrics(Copyable, Movable):
         var accepted_client_ids: List[String],
         var skipped_client_ids: List[String],
         var capped_client_ids: List[String] = List[String](),
+        quorum_met: Bool = True,
     ):
         self.round_index = round_index
         self.selected_count = selected_count
@@ -155,6 +157,7 @@ struct RoundMetrics(Copyable, Movable):
         self.accepted_client_ids = accepted_client_ids^
         self.skipped_client_ids = skipped_client_ids^
         self.capped_client_ids = capped_client_ids^
+        self.quorum_met = quorum_met
 
 
 fn _find_client_index[C: RoundClient](clients: List[C], client_id: String) -> Int:
@@ -210,12 +213,18 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                     updates.append(update^)
             except:
                 pre_skipped.append(cid)
-        if responded < config.min_clients:
-            raise Error("FederatedOrchestrator: insufficient responses")
-        var report: AggregationReport = FedAvg().aggregate_with_report(updates)
-        if report.accepted_count < config.min_clients:
-            raise Error("FederatedOrchestrator: insufficient accepted updates")
-        apply_update(self.weights, report.delta)
+        var report: AggregationReport
+        try:
+            report = FedAvg().aggregate_with_report(updates)
+        except:
+            # Lengths are checked above, so this means no update was usable.
+            var failed = List[String](capacity=len(updates))
+            for i in range(len(updates)):
+                failed.append(updates[i].client_id)
+            report = AggregationReport(List[Float32](), 0, len(updates), failed^)
+        var quorum_met = report.accepted_count >= config.min_clients
+        if quorum_met:
+            apply_update(self.weights, report.delta)
         var skipped_ids = List[String]()
         for i in range(len(pre_skipped)):
             skipped_ids.append(pre_skipped[i])
@@ -242,6 +251,7 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             accepted_ids^,
             skipped_ids^,
             capped_ids^,
+            quorum_met,
         )
 
     fn run_rounds(
