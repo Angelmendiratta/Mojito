@@ -30,6 +30,8 @@ fn clip_delta(delta: List[Float32], clip_norm: Float32) raises -> List[Float32]:
     A delta that is already small enough is returned unchanged.
     Raises if the delta contains NaN or Inf.
     """
+    if isnan(clip_norm) or isinf(clip_norm):
+        raise Error("clip_delta: clip_norm must be finite")
     if clip_norm <= 0.0:
         raise Error("clip_delta: clip_norm must be positive")
     _check_finite(delta, "clip_delta")
@@ -45,6 +47,8 @@ fn clip_delta(delta: List[Float32], clip_norm: Float32) raises -> List[Float32]:
 
 fn add_gaussian_noise(delta: List[Float32], stddev: Float32) raises -> List[Float32]:
     """Adds independent Gaussian noise with the given standard deviation to every value."""
+    if isnan(stddev) or isinf(stddev):
+        raise Error("add_gaussian_noise: stddev must be finite")
     if stddev < 0.0:
         raise Error("add_gaussian_noise: stddev must not be negative")
     var out = delta.copy()
@@ -59,6 +63,8 @@ fn add_seeded_gaussian_noise(
     delta: List[Float32], stddev: Float32, mut state: UInt64
 ) raises -> List[Float32]:
     """Adds Gaussian noise drawn from state, so the same state gives the same noise."""
+    if isnan(stddev) or isinf(stddev):
+        raise Error("add_seeded_gaussian_noise: stddev must be finite")
     if stddev < 0.0:
         raise Error("add_seeded_gaussian_noise: stddev must not be negative")
     var out = delta.copy()
@@ -83,7 +89,12 @@ fn privatize_delta(
     This alone is NOT a differential privacy guarantee: there is no privacy
     accounting, and std.random is not cryptographically secure.
     """
+    if isnan(noise_multiplier) or isinf(noise_multiplier):
+        raise Error("privatize_delta: noise_multiplier must be finite")
     if noise_multiplier < 0.0:
         raise Error("privatize_delta: noise_multiplier must not be negative")
     var clipped = clip_delta(delta, clip_norm)
-    return add_gaussian_noise(clipped, noise_multiplier * clip_norm)
+    var stddev = noise_multiplier * clip_norm
+    if isinf(stddev):
+        raise Error("privatize_delta: noise_multiplier * clip_norm must be finite")
+    return add_gaussian_noise(clipped, stddev)

@@ -14,10 +14,16 @@ struct PrivacyConfig(Copyable, Movable):
     fn __init__(
         out self, clip_norm: Float32, noise_multiplier: Float32, seed: UInt64 = 0
     ) raises:
+        if isnan(clip_norm) or isinf(clip_norm):
+            raise Error("PrivacyConfig: clip_norm must be finite")
         if clip_norm <= 0.0:
             raise Error("PrivacyConfig: clip_norm must be positive")
+        if isnan(noise_multiplier) or isinf(noise_multiplier):
+            raise Error("PrivacyConfig: noise_multiplier must be finite")
         if noise_multiplier < 0.0:
             raise Error("PrivacyConfig: noise_multiplier must not be negative")
+        if isinf(noise_multiplier * clip_norm):
+            raise Error("PrivacyConfig: noise_multiplier * clip_norm must be finite")
         self.clip_norm = clip_norm
         self.noise_multiplier = noise_multiplier
         self.seed = seed

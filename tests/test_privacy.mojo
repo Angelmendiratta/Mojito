@@ -2,7 +2,7 @@ from std.collections import List
 from std.math import sqrt
 from std.random import seed
 from std.testing import TestSuite, assert_almost_equal, assert_raises, assert_true
-from mojito.privacy import l2_norm, clip_delta, privatize_delta
+from mojito.privacy import add_gaussian_noise, add_seeded_gaussian_noise, clip_delta, l2_norm, privatize_delta
 
 
 def _vec2(a: Float32, b: Float32) -> List[Float32]:
@@ -104,6 +104,46 @@ def test_clip_rejects_non_finite_values() raises:
         _ = clip_delta(_vec2(nan_value, 1.0), 1.0)
     with assert_raises(contains="NaN or Inf"):
         _ = privatize_delta(_vec2(1.0, inf_value), 1.0, 1.0)
+
+
+def test_rejects_non_finite_config_and_stddev_overflow() raises:
+    var big: Float32 = 1e30
+    var inf_value = big * big
+    var neg_inf = -inf_value
+    var nan_value = inf_value - inf_value
+    var state: UInt64 = 1
+
+    with assert_raises(contains="finite"):
+        _ = clip_delta(_vec2(1.0, 1.0), nan_value)
+    with assert_raises(contains="finite"):
+        _ = clip_delta(_vec2(1.0, 1.0), inf_value)
+    with assert_raises(contains="finite"):
+        _ = clip_delta(_vec2(1.0, 1.0), neg_inf)
+
+    with assert_raises(contains="finite"):
+        _ = add_gaussian_noise(_vec2(1.0, 1.0), nan_value)
+    with assert_raises(contains="finite"):
+        _ = add_gaussian_noise(_vec2(1.0, 1.0), inf_value)
+    with assert_raises(contains="finite"):
+        _ = add_gaussian_noise(_vec2(1.0, 1.0), neg_inf)
+
+    with assert_raises(contains="finite"):
+        _ = add_seeded_gaussian_noise(_vec2(1.0, 1.0), nan_value, state)
+    with assert_raises(contains="finite"):
+        _ = add_seeded_gaussian_noise(_vec2(1.0, 1.0), inf_value, state)
+    with assert_raises(contains="finite"):
+        _ = add_seeded_gaussian_noise(_vec2(1.0, 1.0), neg_inf, state)
+
+    with assert_raises(contains="finite"):
+        _ = privatize_delta(_vec2(1.0, 1.0), 1.0, nan_value)
+    with assert_raises(contains="finite"):
+        _ = privatize_delta(_vec2(1.0, 1.0), 1.0, inf_value)
+    with assert_raises(contains="finite"):
+        _ = privatize_delta(_vec2(1.0, 1.0), 1.0, neg_inf)
+    with assert_raises(contains="finite"):
+        _ = privatize_delta(_vec2(1.0, 1.0), inf_value, 0.0)
+    with assert_raises(contains="finite"):
+        _ = privatize_delta(_vec2(1.0, 1.0), Float32(1e20), Float32(1e20))
 
 
 def main() raises:
