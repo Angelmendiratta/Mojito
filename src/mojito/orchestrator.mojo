@@ -1,6 +1,7 @@
 from std.collections import List, Optional
 from std.math import isinf, isnan
 from .aggregator import AggregationReport, ClientUpdate, FedAvg, apply_update
+from .health import ClientHealth
 from .local_training import FederatedClient
 from .privacy import add_seeded_gaussian_noise, clip_delta
 from .registry import ClientRegistry
@@ -272,4 +273,48 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 clients_per_round, min_clients, base_seed + UInt64(r), max_responses
             )
             history.append(self.run_round(registry, clients, cfg))
+        return history^
+
+    fn run_rounds(
+        mut self,
+        mut registry: ClientRegistry,
+        mut clients: List[Self.C],
+        mut health: ClientHealth,
+        num_rounds: Int,
+        clients_per_round: Int,
+        min_clients: Int,
+        base_seed: UInt64,
+        max_responses: Int = 0,
+    ) raises -> List[RoundMetrics]:
+        if num_rounds < 1:
+            raise Error("FederatedOrchestrator: num_rounds must be >= 1")
+        var history = List[RoundMetrics](capacity=num_rounds)
+        for r in range(num_rounds):
+            var cfg = RoundConfig(
+                clients_per_round, min_clients, base_seed + UInt64(r), max_responses
+            )
+            var reachable = len(registry.active)
+            for cid in health.benched.keys():
+                if cid in registry.blacklisted:
+                    reachable += 1
+            var metrics: RoundMetrics
+            if len(registry.active) < min_clients and reachable >= min_clients:
+                # Empty round: the cooldown only ticks when a round is recorded.
+                metrics = RoundMetrics(
+                    self.round_index,
+                    0,
+                    0,
+                    0,
+                    0,
+                    List[String](),
+                    List[String](),
+                    quorum_met=False,
+                )
+                self.round_index += 1
+            else:
+                metrics = self.run_round(registry, clients, cfg)
+            health.record_round(
+                registry, metrics.accepted_client_ids, metrics.skipped_client_ids
+            )
+            history.append(metrics^)
         return history^

@@ -9,6 +9,7 @@ from std.testing import (
     assert_true,
 )
 from mojito.aggregator import ClientUpdate
+from mojito.health import ClientHealth
 from mojito.orchestrator import (
     FederatedOrchestrator,
     LocalClientRunner,
@@ -307,6 +308,98 @@ def test_round_where_every_client_fails_returns_metrics() raises:
     assert_true("flagged" in metrics.skipped_client_ids)
     assert_true("wrong_length" in metrics.skipped_client_ids)
     assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def _trio(third_raises: Bool) raises -> List[FailingTraitClient]:
+    var clients = List[FailingTraitClient](capacity=3)
+    clients.append(FailingTraitClient("c0", 1.0))
+    clients.append(FailingTraitClient("c1", 1.0))
+    clients.append(FailingTraitClient("c2", 1.0, should_raise=third_raises))
+    return clients^
+
+
+def _trio_registry() raises -> ClientRegistry:
+    var registry = ClientRegistry()
+    for i in range(3):
+        registry.register("c" + String(i))
+    return registry^
+
+
+def test_run_rounds_with_health_benches_and_brings_back() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=True)
+    var health = ClientHealth(2, 2)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(registry, clients, health, 5, 3, 2, 7)
+    # c2 fails rounds 0 and 1, sits out 2 and 3, and is selected again in 4.
+    var expected: List[Int] = [3, 3, 2, 2, 3]
+    assert_equal(len(history), 5)
+    for r in range(5):
+        assert_equal(history[r].selected_count, expected[r])
+        assert_true(history[r].quorum_met)
+    assert_equal(history[4].skipped_client_ids[0], "c2")
+
+
+def test_run_rounds_with_health_resets_streak_on_success() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(2, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    # c2 fails, succeeds, then fails again, so never twice in a row.
+    for r in range(3):
+        clients[2].should_raise = r != 1
+        _ = orch.run_rounds(registry, clients, health, 1, 3, 2, 7)
+    assert_true("c2" in registry.active)
+
+
+def test_run_rounds_with_health_never_benches_capped_clients() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(1, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(
+        registry, clients, health, 10, 3, 1, 7, max_responses=1
+    )
+    var selection_varies = False
+    for r in range(10):
+        assert_equal(history[r].selected_count, 3)
+        assert_equal(len(history[r].capped_client_ids), 2)
+        if history[r].accepted_client_ids[0] != history[0].accepted_client_ids[0]:
+            selection_varies = True
+    assert_true(selection_varies)
+    assert_equal(len(registry.blacklisted), 0)
+
+
+def test_run_rounds_with_health_recovers_when_too_many_are_benched() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=True)
+    var health = ClientHealth(1, 2)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var first = orch.run_rounds(registry, clients, health, 1, 3, 3, 7)
+    assert_false(first[0].quorum_met)
+    assert_true("c2" in registry.blacklisted)
+
+    clients[2].should_raise = False
+    var rest = orch.run_rounds(registry, clients, health, 3, 3, 3, 8)
+    for r in range(2):
+        assert_equal(rest[r].selected_count, 0)
+        assert_equal(rest[r].round_index, r + 1)
+        assert_false(rest[r].quorum_met)
+    assert_equal(rest[2].accepted_count, 3)
+    assert_true(rest[2].quorum_met)
+    assert_equal(orch.round_index, 4)
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def test_run_rounds_with_health_raises_when_bench_cannot_help() raises:
+    var registry = _trio_registry()
+    # Blacklisted by hand, so health will never promote it.
+    registry.blacklist("c2")
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(1, 1)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    with assert_raises(contains="not enough clients"):
+        _ = orch.run_rounds(registry, clients, health, 3, 3, 3, 7)
 
 
 def main() raises:
