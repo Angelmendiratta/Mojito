@@ -201,8 +201,13 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 pre_skipped.append(cid)
                 continue
             try:
-                updates.append(clients[idx].run_round(self.weights))
+                var update = clients[idx].run_round(self.weights)
                 responded += 1
+                # FedAvg raises on a length mismatch, which would end the round.
+                if update.success and len(update.delta) != len(self.weights):
+                    pre_skipped.append(cid)
+                else:
+                    updates.append(update^)
             except:
                 pre_skipped.append(cid)
         if responded < config.min_clients:

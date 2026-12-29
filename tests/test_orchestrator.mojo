@@ -176,6 +176,7 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
     var delta_val: Float32
     var should_raise: Bool
     var fail_flag: Bool
+    var extra_len: Int
 
     fn __init__(
         out self,
@@ -183,11 +184,13 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
         delta_val: Float32,
         should_raise: Bool = False,
         fail_flag: Bool = False,
+        extra_len: Int = 0,
     ):
         self.client_id = client_id
         self.delta_val = delta_val
         self.should_raise = should_raise
         self.fail_flag = fail_flag
+        self.extra_len = extra_len
 
     fn id(self) -> String:
         return self.client_id
@@ -195,7 +198,9 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
     fn run_round(mut self, global_weights: List[Float32]) raises -> ClientUpdate:
         if self.should_raise:
             raise Error("simulated client error")
-        var d = List[Float32](length=len(global_weights), fill=self.delta_val)
+        var d = List[Float32](
+            length=len(global_weights) + self.extra_len, fill=self.delta_val
+        )
         return ClientUpdate(self.client_id, d^, 10, not self.fail_flag)
 
 
@@ -215,6 +220,31 @@ def test_raising_client_is_skipped_and_round_completes() raises:
     assert_equal(metrics.skipped_count, 1)
     assert_equal(metrics.skipped_client_ids[0], "bad_1")
     assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def test_wrong_length_delta_is_skipped_in_any_order() raises:
+    var bad_came_first = False
+    for seed in range(10):
+        var registry = ClientRegistry()
+        registry.register("ok_1")
+        registry.register("ok_2")
+        registry.register("bad_1")
+        if registry.select(3, 2, UInt64(seed))[0] == "bad_1":
+            bad_came_first = True
+        var clients = List[FailingTraitClient](capacity=3)
+        clients.append(FailingTraitClient("ok_1", 0.5))
+        clients.append(FailingTraitClient("ok_2", 1.5))
+        clients.append(FailingTraitClient("bad_1", 9.0, extra_len=1))
+        var orch = FederatedOrchestrator[FailingTraitClient](
+            List[Float32](length=4, fill=0.0)
+        )
+        var metrics = orch.run_round(registry, clients, RoundConfig(3, 2, UInt64(seed)))
+        assert_equal(metrics.responded_count, 3)
+        assert_equal(metrics.accepted_count, 2)
+        assert_equal(metrics.skipped_count, 1)
+        assert_equal(metrics.skipped_client_ids[0], "bad_1")
+        assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+    assert_true(bad_came_first)
 
 
 def test_quorum_counts_accepted_updates_not_raw_responses() raises:
