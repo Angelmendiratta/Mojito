@@ -178,6 +178,7 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
     var should_raise: Bool
     var fail_flag: Bool
     var extra_len: Int
+    var report_as: String
 
     fn __init__(
         out self,
@@ -186,12 +187,14 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
         should_raise: Bool = False,
         fail_flag: Bool = False,
         extra_len: Int = 0,
+        report_as: String = "",
     ):
         self.client_id = client_id
         self.delta_val = delta_val
         self.should_raise = should_raise
         self.fail_flag = fail_flag
         self.extra_len = extra_len
+        self.report_as = report_as if report_as else client_id
 
     fn id(self) -> String:
         return self.client_id
@@ -202,7 +205,7 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
         var d = List[Float32](
             length=len(global_weights) + self.extra_len, fill=self.delta_val
         )
-        return ClientUpdate(self.client_id, d^, 10, not self.fail_flag)
+        return ClientUpdate(self.report_as, d^, 10, not self.fail_flag)
 
 
 def test_raising_client_is_skipped_and_round_completes() raises:
@@ -331,7 +334,6 @@ def test_run_rounds_with_health_benches_and_brings_back() raises:
     var health = ClientHealth(2, 2)
     var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
     var history = orch.run_rounds(registry, clients, health, 5, 3, 2, 7)
-    # c2 fails rounds 0 and 1, sits out 2 and 3, and is selected again in 4.
     var expected: List[Int] = [3, 3, 2, 2, 3]
     assert_equal(len(history), 5)
     for r in range(5):
@@ -345,11 +347,23 @@ def test_run_rounds_with_health_resets_streak_on_success() raises:
     var clients = _trio(third_raises=False)
     var health = ClientHealth(2, 5)
     var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
-    # c2 fails, succeeds, then fails again, so never twice in a row.
     for r in range(3):
         clients[2].should_raise = r != 1
         _ = orch.run_rounds(registry, clients, health, 1, 3, 2, 7)
     assert_true("c2" in registry.active)
+
+
+def test_run_rounds_with_health_benches_selected_id_not_reported_id() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    clients[2] = FailingTraitClient("c2", 1.0, fail_flag=True, report_as="c0")
+    var health = ClientHealth(1, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(registry, clients, health, 1, 3, 2, 7)
+    assert_true("c2" in registry.blacklisted)
+    assert_true("c0" in registry.active)
+    assert_equal(len(history[0].accepted_client_ids), 2)
+    assert_true("c0" in history[0].accepted_client_ids)
 
 
 def test_run_rounds_with_health_never_benches_capped_clients() raises:
@@ -393,7 +407,6 @@ def test_run_rounds_with_health_recovers_when_too_many_are_benched() raises:
 
 def test_run_rounds_with_health_raises_when_bench_cannot_help() raises:
     var registry = _trio_registry()
-    # Blacklisted by hand, so health will never promote it.
     registry.blacklist("c2")
     var clients = _trio(third_raises=False)
     var health = ClientHealth(1, 1)

@@ -206,8 +206,8 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 continue
             try:
                 var update = clients[idx].run_round(self.weights)
+                update.client_id = cid
                 responded += 1
-                # FedAvg raises on a length mismatch, which would end the round.
                 if update.success and len(update.delta) != len(self.weights):
                     pre_skipped.append(cid)
                 else:
@@ -218,7 +218,6 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
         try:
             report = FedAvg().aggregate_with_report(updates)
         except:
-            # Lengths are checked above, so this means no update was usable.
             var failed = List[String](capacity=len(updates))
             for i in range(len(updates)):
                 failed.append(updates[i].client_id)
@@ -299,7 +298,6 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                     reachable += 1
             var metrics: RoundMetrics
             if len(registry.active) < min_clients and reachable >= min_clients:
-                # Empty round: the cooldown only ticks when a round is recorded.
                 metrics = RoundMetrics(
                     self.round_index,
                     0,
