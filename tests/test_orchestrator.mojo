@@ -9,6 +9,7 @@ from std.testing import (
     assert_true,
 )
 from mojito.aggregator import ClientUpdate
+from mojito.health import ClientHealth
 from mojito.orchestrator import (
     FederatedOrchestrator,
     LocalClientRunner,
@@ -176,6 +177,8 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
     var delta_val: Float32
     var should_raise: Bool
     var fail_flag: Bool
+    var extra_len: Int
+    var report_as: String
 
     fn __init__(
         out self,
@@ -183,11 +186,15 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
         delta_val: Float32,
         should_raise: Bool = False,
         fail_flag: Bool = False,
+        extra_len: Int = 0,
+        report_as: String = "",
     ):
         self.client_id = client_id
         self.delta_val = delta_val
         self.should_raise = should_raise
         self.fail_flag = fail_flag
+        self.extra_len = extra_len
+        self.report_as = report_as if report_as else client_id
 
     fn id(self) -> String:
         return self.client_id
@@ -195,8 +202,10 @@ struct FailingTraitClient(RoundClient, Copyable, Movable):
     fn run_round(mut self, global_weights: List[Float32]) raises -> ClientUpdate:
         if self.should_raise:
             raise Error("simulated client error")
-        var d = List[Float32](length=len(global_weights), fill=self.delta_val)
-        return ClientUpdate(self.client_id, d^, 10, not self.fail_flag)
+        var d = List[Float32](
+            length=len(global_weights) + self.extra_len, fill=self.delta_val
+        )
+        return ClientUpdate(self.report_as, d^, 10, not self.fail_flag)
 
 
 def test_raising_client_is_skipped_and_round_completes() raises:
@@ -217,6 +226,31 @@ def test_raising_client_is_skipped_and_round_completes() raises:
     assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
 
 
+def test_wrong_length_delta_is_skipped_in_any_order() raises:
+    var bad_came_first = False
+    for seed in range(10):
+        var registry = ClientRegistry()
+        registry.register("ok_1")
+        registry.register("ok_2")
+        registry.register("bad_1")
+        if registry.select(3, 2, UInt64(seed))[0] == "bad_1":
+            bad_came_first = True
+        var clients = List[FailingTraitClient](capacity=3)
+        clients.append(FailingTraitClient("ok_1", 0.5))
+        clients.append(FailingTraitClient("ok_2", 1.5))
+        clients.append(FailingTraitClient("bad_1", 9.0, extra_len=1))
+        var orch = FederatedOrchestrator[FailingTraitClient](
+            List[Float32](length=4, fill=0.0)
+        )
+        var metrics = orch.run_round(registry, clients, RoundConfig(3, 2, UInt64(seed)))
+        assert_equal(metrics.responded_count, 3)
+        assert_equal(metrics.accepted_count, 2)
+        assert_equal(metrics.skipped_count, 1)
+        assert_equal(metrics.skipped_client_ids[0], "bad_1")
+        assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+    assert_true(bad_came_first)
+
+
 def test_quorum_counts_accepted_updates_not_raw_responses() raises:
     var registry = ClientRegistry()
     registry.register("ok_1")
@@ -225,9 +259,160 @@ def test_quorum_counts_accepted_updates_not_raw_responses() raises:
     clients.append(FailingTraitClient("ok_1", 5.0))
     clients.append(FailingTraitClient("fail_1", 0.0, fail_flag=True))
     var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=4, fill=1.0))
-    with assert_raises():
-        _ = orch.run_round(registry, clients, RoundConfig(2, 2, 7))
+    var metrics = orch.run_round(registry, clients, RoundConfig(2, 2, 7))
+    assert_false(metrics.quorum_met)
+    assert_equal(metrics.responded_count, 2)
+    assert_equal(metrics.accepted_count, 1)
+    assert_equal(metrics.skipped_client_ids[0], "fail_1")
     assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def test_missed_quorum_returns_metrics_and_keeps_weights() raises:
+    var registry = ClientRegistry()
+    registry.register("ok_1")
+    registry.register("bad_1")
+    registry.register("bad_2")
+    var clients = List[FailingTraitClient](capacity=3)
+    clients.append(FailingTraitClient("ok_1", 5.0))
+    clients.append(FailingTraitClient("bad_1", 0.0, should_raise=True))
+    clients.append(FailingTraitClient("bad_2", 0.0, extra_len=1))
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=4, fill=1.0))
+    var missed = orch.run_round(registry, clients, RoundConfig(3, 2, 7))
+    assert_false(missed.quorum_met)
+    assert_equal(missed.accepted_count, 1)
+    assert_equal(missed.accepted_client_ids[0], "ok_1")
+    assert_equal(missed.skipped_count, 2)
+    assert_true("bad_1" in missed.skipped_client_ids)
+    assert_true("bad_2" in missed.skipped_client_ids)
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+    assert_equal(orch.round_index, 1)
+    var met = orch.run_round(registry, clients, RoundConfig(3, 1, 7))
+    assert_true(met.quorum_met)
+    assert_equal(met.round_index, 1)
+    assert_almost_equal(orch.weights[0], Float32(6.0), atol=1e-6)
+
+
+def test_round_where_every_client_fails_returns_metrics() raises:
+    var registry = ClientRegistry()
+    registry.register("raises")
+    registry.register("flagged")
+    registry.register("wrong_length")
+    var clients = List[FailingTraitClient](capacity=3)
+    clients.append(FailingTraitClient("raises", 0.0, should_raise=True))
+    clients.append(FailingTraitClient("flagged", 0.0, fail_flag=True))
+    clients.append(FailingTraitClient("wrong_length", 0.0, extra_len=1))
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=4, fill=1.0))
+    var metrics = orch.run_round(registry, clients, RoundConfig(3, 1, 7))
+    assert_false(metrics.quorum_met)
+    assert_equal(metrics.accepted_count, 0)
+    assert_equal(len(metrics.accepted_client_ids), 0)
+    assert_equal(metrics.skipped_count, 3)
+    assert_true("raises" in metrics.skipped_client_ids)
+    assert_true("flagged" in metrics.skipped_client_ids)
+    assert_true("wrong_length" in metrics.skipped_client_ids)
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def _trio(third_raises: Bool) raises -> List[FailingTraitClient]:
+    var clients = List[FailingTraitClient](capacity=3)
+    clients.append(FailingTraitClient("c0", 1.0))
+    clients.append(FailingTraitClient("c1", 1.0))
+    clients.append(FailingTraitClient("c2", 1.0, should_raise=third_raises))
+    return clients^
+
+
+def _trio_registry() raises -> ClientRegistry:
+    var registry = ClientRegistry()
+    for i in range(3):
+        registry.register("c" + String(i))
+    return registry^
+
+
+def test_run_rounds_with_health_benches_and_brings_back() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=True)
+    var health = ClientHealth(2, 2)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(registry, clients, health, 5, 3, 2, 7)
+    var expected: List[Int] = [3, 3, 2, 2, 3]
+    assert_equal(len(history), 5)
+    for r in range(5):
+        assert_equal(history[r].selected_count, expected[r])
+        assert_true(history[r].quorum_met)
+    assert_equal(history[4].skipped_client_ids[0], "c2")
+
+
+def test_run_rounds_with_health_resets_streak_on_success() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(2, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    for r in range(3):
+        clients[2].should_raise = r != 1
+        _ = orch.run_rounds(registry, clients, health, 1, 3, 2, 7)
+    assert_true("c2" in registry.active)
+
+
+def test_run_rounds_with_health_benches_selected_id_not_reported_id() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    clients[2] = FailingTraitClient("c2", 1.0, fail_flag=True, report_as="c0")
+    var health = ClientHealth(1, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(registry, clients, health, 1, 3, 2, 7)
+    assert_true("c2" in registry.blacklisted)
+    assert_true("c0" in registry.active)
+    assert_equal(len(history[0].accepted_client_ids), 2)
+    assert_true("c0" in history[0].accepted_client_ids)
+
+
+def test_run_rounds_with_health_never_benches_capped_clients() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(1, 5)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var history = orch.run_rounds(
+        registry, clients, health, 10, 3, 1, 7, max_responses=1
+    )
+    var selection_varies = False
+    for r in range(10):
+        assert_equal(history[r].selected_count, 3)
+        assert_equal(len(history[r].capped_client_ids), 2)
+        if history[r].accepted_client_ids[0] != history[0].accepted_client_ids[0]:
+            selection_varies = True
+    assert_true(selection_varies)
+    assert_equal(len(registry.blacklisted), 0)
+
+
+def test_run_rounds_with_health_recovers_when_too_many_are_benched() raises:
+    var registry = _trio_registry()
+    var clients = _trio(third_raises=True)
+    var health = ClientHealth(1, 2)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    var first = orch.run_rounds(registry, clients, health, 1, 3, 3, 7)
+    assert_false(first[0].quorum_met)
+    assert_true("c2" in registry.blacklisted)
+
+    clients[2].should_raise = False
+    var rest = orch.run_rounds(registry, clients, health, 3, 3, 3, 8)
+    for r in range(2):
+        assert_equal(rest[r].selected_count, 0)
+        assert_equal(rest[r].round_index, r + 1)
+        assert_false(rest[r].quorum_met)
+    assert_equal(rest[2].accepted_count, 3)
+    assert_true(rest[2].quorum_met)
+    assert_equal(orch.round_index, 4)
+    assert_almost_equal(orch.weights[0], Float32(1.0), atol=1e-6)
+
+
+def test_run_rounds_with_health_raises_when_bench_cannot_help() raises:
+    var registry = _trio_registry()
+    registry.blacklist("c2")
+    var clients = _trio(third_raises=False)
+    var health = ClientHealth(1, 1)
+    var orch = FederatedOrchestrator[FailingTraitClient](List[Float32](length=2, fill=0.0))
+    with assert_raises(contains="not enough clients"):
+        _ = orch.run_rounds(registry, clients, health, 3, 3, 3, 7)
 
 
 def main() raises:

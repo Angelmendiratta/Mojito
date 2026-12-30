@@ -1,6 +1,7 @@
 from std.collections import List, Optional
 from std.math import isinf, isnan
 from .aggregator import AggregationReport, ClientUpdate, FedAvg, apply_update
+from .health import ClientHealth
 from .local_training import FederatedClient
 from .privacy import add_seeded_gaussian_noise, clip_delta
 from .registry import ClientRegistry
@@ -135,6 +136,7 @@ struct RoundMetrics(Copyable, Movable):
     var accepted_client_ids: List[String]
     var skipped_client_ids: List[String]
     var capped_client_ids: List[String]
+    var quorum_met: Bool
 
     fn __init__(
         out self,
@@ -146,6 +148,7 @@ struct RoundMetrics(Copyable, Movable):
         var accepted_client_ids: List[String],
         var skipped_client_ids: List[String],
         var capped_client_ids: List[String] = List[String](),
+        quorum_met: Bool = True,
     ):
         self.round_index = round_index
         self.selected_count = selected_count
@@ -155,6 +158,7 @@ struct RoundMetrics(Copyable, Movable):
         self.accepted_client_ids = accepted_client_ids^
         self.skipped_client_ids = skipped_client_ids^
         self.capped_client_ids = capped_client_ids^
+        self.quorum_met = quorum_met
 
 
 fn _find_client_index[C: RoundClient](clients: List[C], client_id: String) -> Int:
@@ -201,16 +205,26 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 pre_skipped.append(cid)
                 continue
             try:
-                updates.append(clients[idx].run_round(self.weights))
+                var update = clients[idx].run_round(self.weights)
+                update.client_id = cid
                 responded += 1
+                if update.success and len(update.delta) != len(self.weights):
+                    pre_skipped.append(cid)
+                else:
+                    updates.append(update^)
             except:
                 pre_skipped.append(cid)
-        if responded < config.min_clients:
-            raise Error("FederatedOrchestrator: insufficient responses")
-        var report: AggregationReport = FedAvg().aggregate_with_report(updates)
-        if report.accepted_count < config.min_clients:
-            raise Error("FederatedOrchestrator: insufficient accepted updates")
-        apply_update(self.weights, report.delta)
+        var report: AggregationReport
+        try:
+            report = FedAvg().aggregate_with_report(updates)
+        except:
+            var failed = List[String](capacity=len(updates))
+            for i in range(len(updates)):
+                failed.append(updates[i].client_id)
+            report = AggregationReport(List[Float32](), 0, len(updates), failed^)
+        var quorum_met = report.accepted_count >= config.min_clients
+        if quorum_met:
+            apply_update(self.weights, report.delta)
         var skipped_ids = List[String]()
         for i in range(len(pre_skipped)):
             skipped_ids.append(pre_skipped[i])
@@ -237,6 +251,7 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
             accepted_ids^,
             skipped_ids^,
             capped_ids^,
+            quorum_met,
         )
 
     fn run_rounds(
@@ -257,4 +272,47 @@ struct FederatedOrchestrator[C: RoundClient](Movable):
                 clients_per_round, min_clients, base_seed + UInt64(r), max_responses
             )
             history.append(self.run_round(registry, clients, cfg))
+        return history^
+
+    fn run_rounds(
+        mut self,
+        mut registry: ClientRegistry,
+        mut clients: List[Self.C],
+        mut health: ClientHealth,
+        num_rounds: Int,
+        clients_per_round: Int,
+        min_clients: Int,
+        base_seed: UInt64,
+        max_responses: Int = 0,
+    ) raises -> List[RoundMetrics]:
+        if num_rounds < 1:
+            raise Error("FederatedOrchestrator: num_rounds must be >= 1")
+        var history = List[RoundMetrics](capacity=num_rounds)
+        for r in range(num_rounds):
+            var cfg = RoundConfig(
+                clients_per_round, min_clients, base_seed + UInt64(r), max_responses
+            )
+            var reachable = len(registry.active)
+            for cid in health.benched.keys():
+                if cid in registry.blacklisted:
+                    reachable += 1
+            var metrics: RoundMetrics
+            if len(registry.active) < min_clients and reachable >= min_clients:
+                metrics = RoundMetrics(
+                    self.round_index,
+                    0,
+                    0,
+                    0,
+                    0,
+                    List[String](),
+                    List[String](),
+                    quorum_met=False,
+                )
+                self.round_index += 1
+            else:
+                metrics = self.run_round(registry, clients, cfg)
+            health.record_round(
+                registry, metrics.accepted_client_ids, metrics.skipped_client_ids
+            )
+            history.append(metrics^)
         return history^
