@@ -25,6 +25,24 @@ def test_privacy_config_validation() raises:
         _ = PrivacyConfig(-1.0, 0.1)
     with assert_raises():
         _ = PrivacyConfig(1.0, -0.1)
+    var big: Float32 = 1e30
+    var inf_value = big * big
+    var neg_inf = -inf_value
+    var nan_value = inf_value - inf_value
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(nan_value, 0.1)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(inf_value, 0.1)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(neg_inf, 0.1)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(1.0, nan_value)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(1.0, inf_value)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(1.0, neg_inf)
+    with assert_raises(contains="finite"):
+        _ = PrivacyConfig(Float32(1e20), Float32(1e20))
     var ok = PrivacyConfig(1.0, 0.0)
     assert_almost_equal(ok.clip_norm, 1.0, atol=1e-6)
     assert_almost_equal(ok.noise_multiplier, 0.0, atol=1e-6)
